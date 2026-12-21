@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Буркозел</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:14px;font:16px system-ui,sans-serif;background:#14563a;color:#fff;max-width:520px;margin:auto;min-height:100vh}
+h1{text-align:center;margin:6px 0 12px}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0}
+input[type=text],select{padding:9px;border-radius:8px;border:0;font-size:16px;min-width:0;width:60%}
+input[type=checkbox]{width:22px;height:22px}
+button{padding:12px;border:0;border-radius:10px;background:#f2c14e;color:#222;font-size:16px;font-weight:600;width:100%;margin-top:8px}
+.box{background:#0006;border-radius:12px;padding:10px 12px;margin-bottom:10px}
+.row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+.card{width:64px;height:92px;border-radius:8px;background:#fff;color:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:22px;font-weight:700;border:3px solid transparent;margin:0;padding:0}
+button.card{width:72px;height:104px;background:#fff}
+.red{color:#c62828}.sel{border-color:#f2c14e;transform:translateY(-10px)}
+.back{background:repeating-linear-gradient(45deg,#7b1f2a,#7b1f2a 6px,#a33 6px,#a33 12px)}
+.small{font-size:13px;opacity:.85}.turn{color:#f2c14e;font-weight:700}
+#table{min-height:240px}
+.play{text-align:center;margin:6px}
+.top .card{box-shadow:0 0 0 3px #f2c14e}
+</style></head><body>
+<h1>Буркозел</h1>
+<div id="menu">
+  <div class="box">
+    <label>Ваше имя <input type="text" id="name" maxlength="16" value="Игрок"></label>
+    <label>Игроков <select id="size"><option>2</option><option>3</option><option>4</option></select></label>
+  </div>
+  <div class="box"><b>Комбинации и правила</b><div id="opts"></div></div>
+  <button id="solo">Играть с ботами</button>
+  <div class="box" style="margin-top:12px"><b>Онлайн</b>
+    <label>Сервер <input type="text" id="server" placeholder="https://..."></label>
+    <label>Код комнаты <input type="text" id="code" inputmode="numeric" maxlength="4"></label>
+    <button id="host">Создать комнату</button><button id="join">Войти по коду</button>
+  </div>
+</div>
+<div id="lobby" hidden>
+  <div class="box" id="lobbyInfo"></div>
+  <button id="start">Начать (свободные места займут боты)</button>
+</div>
+<div id="game" hidden>
+  <div class="box" id="players"></div>
+  <div class="row small" id="info"></div>
+  <div id="table" class="row"></div>
+  <div class="play turn" id="status"></div>
+  <div class="row" id="hand"></div>
+  <button id="go">Положить</button>
+  <button id="again" hidden>Следующая раздача</button>
+</div>
+<button id="exit" hidden>В меню</button>
+<script src="engine.js"></script>
+<script>
+const $ = id => document.getElementById(id), B = Burkozel;
+const LABELS = { bura: 'Бура (4 козыря: победа в раздаче)', moscow: 'Москва (3 туза с козырным)',
+  molodka: 'Молодка (4 карты одной масти)', ends: 'Четыре конца (тузы и десятки)', multi: 'Ход несколькими картами' };
+const load = k => { try { return localStorage.getItem(k); } catch { return null; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const saved = JSON.parse(load('opts') || '{}');
+for (const k in LABELS) $('opts').insertAdjacentHTML('beforeend',
+  `<label>${LABELS[k]}<input type="checkbox" id="o_${k}" ${saved[k] === false ? '' : 'checked'}></label>`);
+$('server').value = load('server') || (location.protocol.startsWith('http') ? location.origin : '');
+$('name').value = load('name') || 'Игрок';
+
+let game, names, online, selected = [], handKey = '', timer, source, state;
+const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';');
+const options = () => {
+  const o = {};
+  for (const k in LABELS) o[k] = $('o_' + k).checked;
+  save('opts', JSON.stringify(o)); save('name', $('name').value);
+  return o;
+};
+const show = id => { for (const x of ['menu', 'lobby', 'game']) $(x).hidden = x !== id; $('exit').hidden = id === 'menu'; };
+const face = c => c ? `<div class="card ${'♦♥'.includes(c.s) ? 'red' : ''}">${c.r}<span>${c.s}</span></div>` : '<div class="card back"></div>';
+
+function render(v) {
+  show('game');
+  const key = JSON.stringify(v.hand);
+  if (key !== handKey) { handKey = key; selected = []; }
+  $('players').innerHTML = names.map((n, i) =>
+    `<div class="${v.turn === i ? 'turn' : ''}">${esc(n)}${i === v.me ? ' (вы)' : ''}: карт ${v.counts[i]}, штраф ${v.penalty[i]}/${v.opts.limit}</div>`).join('');
+  $('info').innerHTML = `${face(v.trumpCard)}<div>Козырь ${v.trump}<br>В колоде: ${v.deck}<br>Ваши очки: ${v.myPoints}</div>`;
+  $('table').innerHTML = v.table.map(e =>
+    `<div class="play ${e.top ? 'top' : ''}"><div class="small">${esc(names[e.player])}</div><div class="row">${e.cards.map(face).join('')}</div></div>`).join('');
+  let text = v.turn === v.me ? (v.table.length ? 'Бейте или сбрасывайте: ' + v.table[0].cards.length : 'Ваш ход') : v.turn >= 0 ? 'Ходит ' + names[v.turn] : '';
+  if (v.combo) text = names[v.combo.player] + ': ' + B.NAMES[v.combo.type] + '! ' + text;
+  if (v.phase === 'end') {
+    const r = v.result;
+    text = (r.winner < 0 ? 'Ничья («яйца»)' : 'Раздачу выиграл ' + names[r.winner]) + '. ' +
+      names.map((n, i) => `${n}: ${r.score[i]} очк., +${r.add[i]}`).join('; ');
+    if (v.over) text += '. Козёл: ' + names.filter((_, i) => v.penalty[i] >= v.opts.limit).join(', ');
+  }
+  $('status').textContent = (v.combo && v.phase === 'end' ? B.NAMES[v.combo.type] + '! ' : '') + text;
+  $('hand').innerHTML = v.hand.map((c, i) =>
+    `<button class="card ${'♦♥'.includes(c.s) ? 'red' : ''} ${selected.includes(i) ? 'sel' : ''}" data-i="${i}">${c.r}<span>${c.s}</span></button>`).join('');
+  $('go').hidden = v.phase === 'end';
+  $('go').disabled = v.turn !== v.me;
+  $('again').hidden = v.phase !== 'end';
+  $('again').textContent = v.over ? 'Новая партия' : 'Следующая раздача';
+  state = v;
+}
+
+// offline: the same engine runs on the phone
+function step() {
+  render(B.view(game, 0));
+  clearTimeout(timer);
+  if (game.phase === 'collect') timer = setTimeout(() => { B.collect(game); step(); }, 1600);
+  else if (game.phase === 'play' && game.turn > 0) timer = setTimeout(() => { B.play(game, game.turn, B.botMove(B.view(game, game.turn))); step(); }, 800);
+}
+$('solo').onclick = () => {
+  online = null;
+  const n = +$('size').value;
+  names = [$('name').value || 'Игрок', ...[1, 2, 3].slice(0, n - 1).map(i => 'Бот ' + i)];
+  game = B.create(n, options());
+  step();
+};
+
+async function post(url, body) {
+  try {
+    const r = await (await fetch(online.server + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
+    if (r.error) alert(r.error);
+    return r;
+  } catch { alert('Сервер недоступен'); return { error: true }; }
+}
+async function enter(url, body) {
+  const server = $('server').value.trim().replace(/\/+$/, '');
+  if (!server) return alert('Укажите адрес сервера');
+  save('server', server);
+  online = { server };
+  const r = await post(url, body);
+  if (r.error) return;
+  Object.assign(online, { code: r.code, token: r.token });
+  source = new EventSource(`${server}/events?code=${r.code}&token=${r.token}`);
+  source.onmessage = e => {
+    const s = JSON.parse(e.data);
+    names = s.names;
+    if (s.game) return render(s.game);
+    show('lobby');
+    $('lobbyInfo').innerHTML = `Код комнаты: <h1>${s.code}</h1>Игроки (${names.length}/${s.size}): ${names.map(esc).join(', ')}<div class="small">Включено: ${Object.keys(LABELS).filter(k => s.opts[k]).map(k => LABELS[k].split(' (')[0]).join(', ') || 'ничего'}</div>`;
+    $('start').hidden = s.me !== 0;
+  };
+}
+$('host').onclick = () => enter('/create', { name: $('name').value, size: +$('size').value, opts: options() });
+$('join').onclick = () => { options(); enter('/join', { name: $('name').value, code: $('code').value.trim() }); };
+const auth = () => ({ code: online.code, token: online.token });
+$('start').onclick = () => post('/start', auth());
+$('hand').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const i = +b.dataset.i;
+  selected = selected.includes(i) ? selected.filter(x => x !== i) : [...selected, i];
+  render(state);
+};
+$('go').onclick = () => {
+  if (online) return post('/play', { ...auth(), cards: selected });
+  const err = B.play(game, 0, selected);
+  if (err) return alert(err);
+  step();
+};
+$('again').onclick = () => { if (online) return post('/next', auth()); B.next(game); step(); };
+$('exit').onclick = () => { clearTimeout(timer); if (source) source.close(); game = null; show('menu'); };
+</script></body></html>
